@@ -1,0 +1,21 @@
+**/node_modules
+**/build
+**/dist
+
+# laravel
+**/vendor
+**/storage/*
+!**/storage/app/public
+**/.env
+
+# docker volumes n8n,etc.
+n8n/data/
+
+# OS&IDE  
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Logs
+*.Logs
