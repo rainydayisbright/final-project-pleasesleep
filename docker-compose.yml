@@ -5,7 +5,7 @@ services:
     build:
       context: ./backend
     ports:
-      - "8000:8000"
+      - "8000:80"           # สมมติ Laravel รันบน port 80 ภายใน container
     volumes:
       - ./backend:/var/www
     depends_on:
@@ -25,7 +25,7 @@ services:
   db:
     image: mysql:8
     ports:
-      - "3306:3306"
+      - "3307:3306"        # เปลี่ยนพอร์ตบน host เป็น 3307 แทน 3306
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: laravel
@@ -39,3 +39,16 @@ services:
     environment:
       - GENERIC_TIMEZONE=Asia/Bangkok
       - DB_TYPE=sqlite
+
+  crawl4ai:
+    build:
+      context: ./crawl4ai     # โฟลเดอร์ crawl4ai ที่มี Dockerfile และโค้ด FastAPI
+    ports:
+      - "11235:11235"        # แมปพอร์ต 11235 ของ host กับ container
+    volumes:
+      - ./crawl4ai:/app      # แมปโฟลเดอร์ crawl4ai บนเครื่องกับ /app ใน container
+    environment:
+      - TZ=Asia/Bangkok
+      - PYTHONPATH=/app      # เพื่อให้ Python รู้จักโมดูลใน /app (เช่น crawl4ai)
+    command: >
+      uvicorn crawl4ai.app:app --host 0.0.0.0 --port 11235 --reload
