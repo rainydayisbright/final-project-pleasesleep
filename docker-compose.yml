@@ -1,54 +1,180 @@
-version: '3.8'
-
 services:
-  app:
-    build:
-      context: ./backend
-    ports:
-      - "8000:80"           # สมมติ Laravel รันบน port 80 ภายใน container
-    volumes:
-      - ./backend:/var/www
-    depends_on:
-      - db
 
+  # --------------------------------------------------------
+  # 🍃 MONGODB (สำหรับ Backend เท่านั้น)
+  # --------------------------------------------------------
+  mongodb:
+    image: mongo:6
+    container_name: plssleep-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: root
+      TZ: Asia/Bangkok
+    command: mongod --auth
+    volumes:
+      - mongo-data:/data/db
+      - ./mongo-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - plssleep-network
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  # --------------------------------------------------------
+  # 🗂️ Mongo Express (MongoDB Web UI)
+  # --------------------------------------------------------
+  mongo-express:
+    image: mongo-express:latest
+    container_name: plssleep-mongo-express
+    restart: unless-stopped
+    ports:
+      - "8082:8081"
+    environment:
+      - ME_CONFIG_MONGODB_ADMINUSERNAME=root
+      - ME_CONFIG_MONGODB_ADMINPASSWORD=root
+      - ME_CONFIG_MONGODB_URL=mongodb://root:root@mongodb:27017/?authSource=admin
+      - ME_CONFIG_BASICAUTH_USERNAME=admin
+      - ME_CONFIG_BASICAUTH_PASSWORD=pass
+      - TZ=Asia/Bangkok
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - plssleep-network
+
+  # --------------------------------------------------------
+  # 🌐 FRONTEND
+  # --------------------------------------------------------
   frontend:
     build:
       context: ./frontend
+    container_name: plssleep-frontend
+    restart: unless-stopped
     ports:
-      - "3000:3000"
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-    stdin_open: true
-    tty: true
-
-  db:
-    image: mysql:8
-    ports:
-      - "3307:3306"        # เปลี่ยนพอร์ตบน host เป็น 3307 แทน 3306
+      - "5173:80"
     environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: laravel
+      - TZ=Asia/Bangkok
+    networks:
+      - plssleep-network
+    depends_on:
+      backend:
+        condition: service_started
 
+
+  # --------------------------------------------------------
+  # ⚙️ BACKEND (FastAPI + MongoDB)
+  # --------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+    container_name: plssleep-backend
+    restart: unless-stopped
+    ports:
+      - "8000:80"
+    volumes:
+      - ./backend:/app
+      - audio-cache:/app/audio_cache  # เพิ่มบรรทัดนี้
+    environment:
+      - TZ=Asia/Bangkok
+      # MongoDB connection
+      - DB_URL=mongodb://root:root@mongodb:27017/?authSource=admin
+      # Database names
+      - USERS_DB=users_db
+      - CONTENTS_DB=contents_db
+    command: uvicorn main:app --host 0.0.0.0 --port 80 --reload
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - plssleep-network
+
+  # --------------------------------------------------------
+  # 🤖 n8n (Automation + SQLite)
+  # --------------------------------------------------------
   n8n:
-    image: n8nio/n8n
+    image: n8nio/n8n:latest
+    container_name: plssleep-n8n
+    restart: unless-stopped
     ports:
       - "5678:5678"
     volumes:
+      # ใช้ folder mount เพื่อเก็บข้อมูลใน SQLite
       - ./n8n:/home/node/.n8n
+      - ./n8n/credentials:/home/node/.n8n/credentials:ro
     environment:
       - GENERIC_TIMEZONE=Asia/Bangkok
-      - DB_TYPE=sqlite
+      - TZ=Asia/Bangkok
+      # ไม่ใช้ MongoDB - ใช้ SQLite (default)
+      - GOOGLE_APPLICATION_CREDENTIALS=/home/node/.n8n/credentials/n8n-tts-sa.json
+      - NODE_FUNCTION_ALLOW_EXTERNAL=crypto,fs,path,url,stream,buffer,util
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto,fs,path,url,stream,buffer,util
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - WEBHOOK_URL=http://localhost:5678/
+    depends_on:
+      google-tts-api:
+        condition: service_started
+    networks:
+      - plssleep-network
 
+  # --------------------------------------------------------
+  # 🕷️ Crawl4AI (Crawler + Summarizer)
+  # --------------------------------------------------------
   crawl4ai:
     build:
-      context: ./crawl4ai     # โฟลเดอร์ crawl4ai ที่มี Dockerfile และโค้ด FastAPI
+      context: ./crawl4ai
+    container_name: plssleep-crawl4ai
+    restart: unless-stopped
     ports:
-      - "11235:11235"        # แมปพอร์ต 11235 ของ host กับ container
+      - "11235:11235"
     volumes:
-      - ./crawl4ai:/app      # แมปโฟลเดอร์ crawl4ai บนเครื่องกับ /app ใน container
+      - ./crawl4ai:/app
+      - crawl4ai-cache:/app/.venv
     environment:
       - TZ=Asia/Bangkok
-      - PYTHONPATH=/app      # เพื่อให้ Python รู้จักโมดูลใน /app (เช่น crawl4ai)
-    command: >
-      uvicorn crawl4ai.app:app --host 0.0.0.0 --port 11235 --reload
+      - PYTHONUNBUFFERED=1
+    command: uvicorn crawl4ai.app:app --host 0.0.0.0 --port 11235 --reload
+    networks:
+      - plssleep-network
+
+  # --------------------------------------------------------
+  # 🔊 Google TTS API
+  # --------------------------------------------------------
+  google-tts-api:
+    build:
+      context: ./google-tts-api
+    container_name: plssleep-google-tts
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./n8n/credentials:/app/credentials:ro
+    environment:
+      - GOOGLE_APPLICATION_CREDENTIALS=/app/credentials/n8n-tts-sa.json
+      - TZ=Asia/Bangkok
+      - PORT=8080
+    command: node credential-service.js
+    networks:
+      - plssleep-network
+
+# --------------------------------------------------------
+# 💾 VOLUMES & NETWORKS
+# --------------------------------------------------------
+volumes:
+  mongo-data:
+    driver: local
+  crawl4ai-cache:
+    driver: local
+  audio-cache:  # เพิ่มบรรทัดนี้
+    driver: local
+    
+networks:
+  plssleep-network:
+    driver: bridge
+    name: plssleep-network
